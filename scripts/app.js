@@ -1,5 +1,6 @@
 /* ==========================================================
    Leo's Padlet - 보드 동작 (Supabase 서버 저장 버전)
+   - 첫 화면: 패들렛 목록, 새 패들렛 만들기/삭제 (주소 #board=번호 로 각 보드에 들어감)
    - 제목/부제/컬럼 제목 편집
    - 컬럼 추가/삭제, 컬럼 순서 바꾸기 (드래그 또는 ◀ ▶), 항목 추가/삭제
    - 텍스트, 링크, 이미지, 영상, 파일 올리기 (서버 저장소)
@@ -44,27 +45,8 @@ const COLUMN_COLORS = [
 
 const DEFAULT_THEME = { background: 'default', accent: '#4f6df5', card: 'round' };
 
-// 처음 연결했을 때 한 번만 넣어 줄 예시 데이터
-const DEFAULT_BOARD_META = {
-    title: "Leo's Padlet",
-    subtitle: '2026 클로드 코드 강의 · 수강생 공유 보드'
-};
-
-const DEFAULT_COLUMNS = [
-    {
-        title: '📢 공지', color: 'none', items: [
-            { type: 'text', title: '수업 일정 안내', body: '이번 주 실습은 토요일 오전 10시에 진행됩니다. 노트북 충전기를 꼭 챙겨 오세요.', author: '강사 레오' },
-            { type: 'link', title: 'Claude Code 공식 문서', url: 'https://claude.com/claude-code', author: '강사 레오' }
-        ]
-    },
-    { title: '🖼️ 자료', color: 'none', items: [] },
-    {
-        title: '🙋 질문', color: 'none', items: [
-            { type: 'text', title: 'CSS 파일은 어떻게 연결하나요?', body: 'head 태그 안에 link 태그로 styles/style.css를 연결하면 됩니다.', author: '수강생 준호' }
-        ]
-    },
-    { title: '📝 과제 제출', color: 'none', items: [] }
-];
+// 새 패들렛을 만들면 처음에 들어가는 빈 컬럼 (필요 없으면 [] 로 바꾸세요)
+const NEW_BOARD_COLUMNS = ['📢 공지', '📝 자료', '🙋 질문'];
 
 /* ---------- 요소 찾기 ---------- */
 const boardEl = document.getElementById('board');
@@ -85,6 +67,11 @@ const loginDialog = document.getElementById('login');
 const loginForm = document.getElementById('loginForm');
 const loginError = document.getElementById('loginError');
 const adminToggle = document.getElementById('adminToggle');
+const padletListEl = document.getElementById('padletList');
+const createDialog = document.getElementById('createPadlet');
+const createForm = document.getElementById('createPadletForm');
+const createError = document.getElementById('createPadletError');
+const createSubmit = document.getElementById('createPadletSubmit');
 
 // Supabase 연결 (scripts/config.js 에 값을 넣어야 동작합니다)
 const isConfigured = Boolean(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_KEY)
@@ -93,6 +80,10 @@ const db = isConfigured ? window.supabase.createClient(CONFIG.SUPABASE_URL, CONF
 
 // 화면에서 쓰는 보드 데이터 (서버 데이터를 받아 와서 채움)
 let board = { title: '', subtitle: '', theme: { ...DEFAULT_THEME }, columns: [] };
+let multiReady = false; // DB가 패들렛 여러 개를 저장할 준비가 됐는지 (supabase-multi-board.sql 실행 여부)
+let currentBoardId = null; // 지금 열려 있는 패들렛 번호 (목록 화면이면 null)
+let padlets = []; // 첫 화면에 보여 줄 패들렛 목록
+let newBoardBg = DEFAULT_THEME.background; // 새 패들렛 만들기 창에서 고른 배경
 let composerColumnId = null;
 let styleColumnId = null;
 let currentType = 'text';
@@ -206,45 +197,14 @@ function fromDbItem(row) {
     };
 }
 
-async function seedDefaults() {
-    for (const column of DEFAULT_COLUMNS) {
-        const created = await exec(db.from('padlet_columns')
-            .insert({ title: column.title, color: column.color })
-            .select()
-            .single());
+// 패들렛 하나(boardId)의 제목, 디자인, 컬럼, 항목을 모두 불러옴
+async function loadBoard(boardId = currentBoardId) {
+    const meta = await exec(db.from('padlet_board').select('*').eq('id', boardId).maybeSingle());
+    if (!meta) throw new Error('패들렛을 찾을 수 없습니다. 삭제되었거나 주소가 잘못되었어요.');
 
-        if (column.items.length) {
-            const rows = column.items.map((item) => ({
-                column_id: created.id,
-                type: item.type,
-                title: item.title,
-                body: item.body || '',
-                url: item.url || '',
-                author: item.author || ''
-            }));
-            await exec(db.from('padlet_items').insert(rows));
-        }
-    }
-}
-
-// seedIfEmpty: 컬럼이 하나도 없을 때 예시 데이터를 넣을지 여부 (초기화 때는 false)
-async function loadBoard(seedIfEmpty = true) {
-    const meta = await exec(db.from('padlet_board').select('*').eq('id', 1).maybeSingle());
-    // 보드 설정 행은 관리자가 만들 수 있음 (일반 방문자는 기본값으로 보여 줌)
-    if (!meta && isAdmin) {
-        await exec(db.from('padlet_board').insert({
-            id: 1,
-            title: DEFAULT_BOARD_META.title,
-            subtitle: DEFAULT_BOARD_META.subtitle,
-            theme: DEFAULT_THEME
-        }));
-    }
-
-    let columns = await exec(db.from('padlet_columns').select('*, padlet_items(*)').order('created_at'));
-    if (columns.length === 0 && seedIfEmpty) {
-        await seedDefaults();
-        columns = await exec(db.from('padlet_columns').select('*, padlet_items(*)').order('created_at'));
-    }
+    let query = db.from('padlet_columns').select('*, padlet_items(*)').order('created_at');
+    if (multiReady) query = query.eq('board_id', boardId);
+    const columns = await exec(query);
 
     const theme = { ...DEFAULT_THEME, ...(meta?.theme || {}) };
     // 컬럼 순서는 theme.columnOrder(컬럼 id 목록)에 저장됨. 목록에 없는 새 컬럼은 맨 뒤에 둠
@@ -255,9 +215,10 @@ async function loadBoard(seedIfEmpty = true) {
     };
     columns.sort((a, b) => rank(a) - rank(b)); // sort는 같은 순위끼리 원래 순서(만든 순서)를 유지함
 
+    currentBoardId = boardId;
     board = {
-        title: meta?.title || DEFAULT_BOARD_META.title,
-        subtitle: meta?.subtitle ?? DEFAULT_BOARD_META.subtitle,
+        title: meta.title || '제목 없음',
+        subtitle: meta.subtitle ?? '',
         theme,
         columns: columns.map((column) => ({
             id: column.id,
@@ -277,25 +238,26 @@ function saveMeta() {
         title: board.title,
         subtitle: board.subtitle,
         theme: board.theme
-    }).eq('id', 1));
+    }).eq('id', currentBoardId));
 }
 
 /* ---------- 디자인 적용 ---------- */
-function applyTheme() {
+// theme을 안 주면 지금 보드의 디자인을 적용 (목록 화면은 기본 디자인)
+function applyTheme(theme = board.theme) {
     const root = document.documentElement;
-    const background = BACKGROUNDS.find((bg) => bg.key === board.theme.background) || BACKGROUNDS[0];
+    const background = BACKGROUNDS.find((bg) => bg.key === theme.background) || BACKGROUNDS[0];
 
     // 글자색 세트 (light / dark)
     root.dataset.theme = background.mode;
     root.style.setProperty('--page-bg', background.css);
-    root.style.setProperty('--color-primary', board.theme.accent);
-    root.style.setProperty('--color-primary-hover', shade(board.theme.accent, -0.15));
-    root.style.setProperty('--radius-md', board.theme.card === 'square' ? '2px' : '14px');
+    root.style.setProperty('--color-primary', theme.accent);
+    root.style.setProperty('--color-primary-hover', shade(theme.accent, -0.15));
+    root.style.setProperty('--radius-md', theme.card === 'square' ? '2px' : '14px');
 
-    markSelected('[data-bg]', 'bg', board.theme.background);
-    markSelected('[data-accent]', 'accent', board.theme.accent);
-    markSelected('[data-card]', 'card', board.theme.card);
-    document.getElementById('accentInput').value = board.theme.accent;
+    markSelected('[data-bg]', 'bg', theme.background);
+    markSelected('[data-accent]', 'accent', theme.accent);
+    markSelected('[data-card]', 'card', theme.card);
+    document.getElementById('accentInput').value = theme.accent;
 }
 
 function markSelected(selector, datasetKey, currentValue) {
@@ -479,18 +441,243 @@ async function checkAdmin() {
     return !error && data === true;
 }
 
-// 처음 열때와 로그인·로그아웃 후에 보드를 다시 불러옴
+// 처음 열때와 로그인·로그아웃 후에 관리자 여부를 확인하고 현재 화면을 다시 그림
 async function startApp() {
     isAdmin = await checkAdmin().catch(() => false);
     applyRole();
+    const ready = await run('불러오는 중…', checkMultiReady, '불러옴');
+    if (ready === null) return setView('home');
+    multiReady = ready;
+    await route();
+}
 
-    const loaded = await run('불러오는 중…', () => loadBoard(isAdmin), '불러옴');
-    if (!loaded) return;
+/* ---------- 화면 전환 (주소 뒤의 #board=번호 로 결정) ---------- */
+// 주소에 #board=3 이 있으면 3번 패들렛, 없으면 목록 화면
+function boardIdFromHash() {
+    const match = location.hash.match(/board=(\d+)/);
+    return match ? Number(match[1]) : null;
+}
+
+function setView(view) {
+    document.body.classList.toggle('view-home', view === 'home');
+    document.body.classList.toggle('view-board', view === 'board');
+}
+
+async function route() {
+    // 다른 화면으로 가면 열려 있는 창은 닫음
+    document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close());
+
+    const boardId = boardIdFromHash();
+    if (boardId) return showBoard(boardId);
+    return showHome();
+}
+
+async function showBoard(boardId) {
+    setView('board');
+    boardEl.innerHTML = '';
+    const loaded = await run('불러오는 중…', () => loadBoard(boardId), '불러옴');
+    if (!loaded) {
+        boardEl.innerHTML = '<p class="column__empty board-empty">패들렛을 불러오지 못했습니다. <a href="#">목록으로 돌아가기</a></p>';
+        return;
+    }
 
     titleEl.textContent = board.title;
     subtitleEl.textContent = board.subtitle;
+    document.title = `${board.title} · Leo's Padlet`;
     render();
 }
+
+window.addEventListener('hashchange', route);
+
+/* ---------- 첫 화면: 패들렛 목록 ---------- */
+const NOT_READY_MESSAGE = '아직 새 패들렛을 저장할 수 없습니다. Supabase에서 supabase-multi-board.sql을 먼저 실행해 주세요.';
+
+// board_id 칸이 없으면(42703) DB 변경 전 상태. 그 외 오류는 그대로 알림
+async function checkMultiReady() {
+    const { error } = await db.from('padlet_columns').select('board_id').limit(1);
+    if (!error) return true;
+    if (error.code === '42703') return false;
+    throw error;
+}
+
+async function loadPadlets() {
+    const boards = await exec(db.from('padlet_board').select('*').order('id', { ascending: false }));
+    const columns = await exec(db.from('padlet_columns')
+        .select('*, padlet_items(id, type, title, file_path, created_at)')
+        .order('created_at'));
+
+    padlets = boards.map((row) => {
+        const theme = { ...DEFAULT_THEME, ...(row.theme || {}) };
+        const order = Array.isArray(theme.columnOrder) ? theme.columnOrder : [];
+        const rank = (id) => (order.includes(id) ? order.indexOf(id) : order.length);
+        const own = columns
+            .filter((column) => !multiReady || column.board_id === row.id)
+            .sort((a, b) => rank(a.id) - rank(b.id));
+        return {
+            id: row.id,
+            title: row.title,
+            subtitle: row.subtitle,
+            theme,
+            columns: own,
+            columnCount: own.length,
+            itemCount: own.reduce((sum, column) => sum + (column.padlet_items || []).length, 0)
+        };
+    });
+    return true;
+}
+
+// 실제 보드를 작게 줄인 미리보기: 컬럼 4개, 컬럼마다 항목 3개까지
+function renderPreview(padlet) {
+    return padlet.columns.slice(0, 4).map((column) => {
+        const preset = COLUMN_COLORS.find((color) => color.key === column.color);
+        const tint = preset?.tint ? `style="background:${preset.tint}"` : '';
+        const items = [...(column.padlet_items || [])]
+            .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+            .slice(0, 3)
+            .map((item) => (item.type === 'image' && item.file_path
+                ? `<img class="mini__img" src="${esc(fileUrl(item.file_path))}" alt="" loading="lazy">`
+                : `<span class="mini__item">${esc(item.title)}</span>`))
+            .join('');
+        return `<span class="mini__column" ${tint}><b class="mini__title">${esc(column.title)}</b>${items}</span>`;
+    }).join('');
+}
+
+function renderPadletCard(padlet) {
+    const background = BACKGROUNDS.find((bg) => bg.key === padlet.theme.background) || BACKGROUNDS[0];
+    const deleteButton = multiReady ? `
+            <button class="padlet-card__delete admin-only" type="button" data-delete-padlet="${padlet.id}"
+                aria-label="패들렛 삭제" title="패들렛 삭제">🗑</button>` : '';
+    return `
+        <article class="padlet-card">
+            <a class="padlet-card__link" href="#board=${padlet.id}">
+                <div class="padlet-card__cover" style="background:${background.css}" aria-hidden="true">${renderPreview(padlet)}</div>
+                <div class="padlet-card__body">
+                    <h3 class="padlet-card__title">${esc(padlet.title)}</h3>
+                    ${padlet.subtitle ? `<p class="padlet-card__desc">${esc(padlet.subtitle)}</p>` : ''}
+                    <p class="padlet-card__meta">컬럼 ${padlet.columnCount}개 · 항목 ${padlet.itemCount}개</p>
+                </div>
+            </a>${deleteButton}
+        </article>`;
+}
+
+function renderHome() {
+    padletListEl.innerHTML = padlets.map(renderPadletCard).join('')
+        || '<p class="column__empty home__empty">아직 패들렛이 없습니다.</p>';
+}
+
+async function showHome() {
+    setView('home');
+    currentBoardId = null;
+    document.title = "Leo's Padlet";
+    applyTheme(DEFAULT_THEME);
+    padletListEl.innerHTML = '';
+    const loaded = await run('불러오는 중…', loadPadlets, '불러옴');
+    if (loaded) renderHome();
+}
+
+// 새 패들렛 만들기 창
+function openCreatePadlet() {
+    if (!isAdmin) {
+        showStatus('패들렛을 만들려면 관리자 로그인이 필요합니다.');
+        loginError.hidden = true;
+        return loginDialog.showModal();
+    }
+    if (!multiReady) return showStatus(NOT_READY_MESSAGE, true);
+    createForm.reset();
+    createError.hidden = true;
+    newBoardBg = DEFAULT_THEME.background;
+    document.getElementById('createBgPresets').innerHTML = BACKGROUNDS.map((bg) => `
+        <button class="swatch${bg.key === newBoardBg ? ' is-selected' : ''}" type="button" data-new-bg="${bg.key}"
+            title="${bg.label}" aria-label="${bg.label}" style="background:${bg.css}"></button>`).join('');
+    createDialog.showModal();
+    createForm.elements.title.focus();
+}
+
+createForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!requireAdmin()) return;
+    const title = createForm.elements.title.value.trim();
+    const subtitle = createForm.elements.subtitle.value.trim();
+    if (!title) {
+        createError.textContent = '패들렛 제목을 입력해 주세요.';
+        createError.hidden = false;
+        return;
+    }
+
+    createSubmit.disabled = true;
+    try {
+        showStatus('패들렛 만드는 중…');
+        const created = await exec(db.from('padlet_board')
+            .insert({ title, subtitle, theme: { ...DEFAULT_THEME, background: newBoardBg } })
+            .select()
+            .single());
+
+        if (NEW_BOARD_COLUMNS.length) {
+            await exec(db.from('padlet_columns').insert(
+                NEW_BOARD_COLUMNS.map((columnTitle) => ({ board_id: created.id, title: columnTitle, color: 'none' }))
+            ));
+        }
+
+        createDialog.close();
+        showStatus('패들렛을 만들었습니다');
+        location.hash = `board=${created.id}`; // 새 패들렛 화면으로 이동
+    } catch (error) {
+        console.error(error);
+        createError.textContent = `만들기 실패: ${error.message || error}`;
+        createError.hidden = false;
+        showStatus('패들렛을 만들지 못했습니다', true);
+    } finally {
+        createSubmit.disabled = false;
+    }
+});
+
+// 패들렛 삭제: 안의 컬럼·항목·업로드 파일까지 모두 지움
+async function deletePadlet(boardId) {
+    if (!requireAdmin()) return;
+    const padlet = padlets.find((entry) => entry.id === boardId);
+    if (!padlet) return;
+
+    const ok = confirm(
+        `"${padlet.title}" 패들렛을 삭제할까요?\n`
+        + `컬럼 ${padlet.columnCount}개, 항목 ${padlet.itemCount}개, 업로드한 파일이 모두 지워지며 되돌릴 수 없습니다.`
+    );
+    if (!ok) return;
+
+    const done = await run('삭제 중…', async () => {
+        // 지우기 전에 이 패들렛의 업로드 파일 경로를 모아 둠
+        const columns = await exec(db.from('padlet_columns')
+            .select('padlet_items(file_path)')
+            .eq('board_id', boardId));
+        const paths = columns.flatMap((col) => (col.padlet_items || []).map((item) => item.file_path)).filter(Boolean);
+
+        // 보드를 지우면 컬럼과 항목도 함께 지워짐
+        const deleted = await exec(db.from('padlet_board').delete().eq('id', boardId).select('id'));
+        if (!deleted.length) throw new Error('삭제 권한이 없거나 이미 삭제된 패들렛입니다.');
+        await removeFiles(paths).catch(console.error);
+        return true;
+    }, '삭제됨');
+    if (!done) return;
+
+    padlets = padlets.filter((entry) => entry.id !== boardId);
+    renderHome();
+}
+
+padletListEl.addEventListener('click', (event) => {
+    const deleteButton = event.target.closest('[data-delete-padlet]');
+    if (deleteButton) {
+        event.preventDefault(); // 카드 링크로 들어가지 않게
+        return deletePadlet(Number(deleteButton.dataset.deletePadlet));
+    }
+});
+
+if (isConfigured) document.querySelector('[data-create-padlet]').addEventListener('click', openCreatePadlet);
+
+document.getElementById('createBgPresets').addEventListener('click', (event) => {
+    const swatch = event.target.closest('[data-new-bg]');
+    if (!swatch) return;
+    newBoardBg = swatch.dataset.newBg;
+    markSelected('[data-new-bg]', 'newBg', newBoardBg);
+});
 
 /* ---------- 제목 / 부제 / 컬럼 제목 편집 ---------- */
 async function applyEdit(el) {
@@ -553,7 +740,7 @@ document.addEventListener('paste', (event) => {
 async function addColumn() {
     if (!requireAdmin()) return;
     const created = await run('컬럼 만드는 중…', () => exec(db.from('padlet_columns')
-        .insert({ title: '새 컬럼', color: 'none' })
+        .insert({ ...(multiReady ? { board_id: currentBoardId } : {}), title: '새 컬럼', color: 'none' })
         .select()
         .single()));
     if (!created) return;
@@ -666,11 +853,11 @@ async function resetColumns() {
 
     const paths = board.columns.flatMap((column) => column.items.map((item) => item.filePath)).filter(Boolean);
     const done = await run('초기화 중…', async () => {
-        // 컬럼을 지우면 항목도 함께 지워짐
-        await exec(db.from('padlet_columns').delete().not('id', 'is', null));
+        // 이 패들렛의 컬럼만 지움 (다른 패들렛은 그대로). 컬럼을 지우면 항목도 함께 지워짐
+        const columnIds = board.columns.map((column) => column.id);
+        if (columnIds.length) await exec(db.from('padlet_columns').delete().in('id', columnIds));
         await removeFiles(paths);
-        // 빈 보드로 남기기 위해 예시 데이터는 다시 넣지 않음
-        return loadBoard(false);
+        return loadBoard(currentBoardId);
     }, '초기화됨');
     if (!done) return;
 
@@ -700,7 +887,7 @@ async function saveColumnOrder() {
     board.theme.columnOrder = board.columns.map((column) => column.id);
     const saved = await run('순서 저장 중…', saveMeta, '순서 저장됨');
     if (saved === null) {
-        await loadBoard(false).then(render).catch(console.error);
+        await loadBoard(currentBoardId).then(render).catch(console.error);
     }
 }
 
@@ -1283,6 +1470,7 @@ renderPresetSwatches();
 
 if (!isConfigured) {
     showStatus('scripts/config.js 에 Supabase 주소와 키를 넣어 주세요', true);
+    setView('board');
     boardEl.innerHTML = '<p class="column__empty">Supabase 연결 정보가 없어 보드를 불러올 수 없습니다.</p>';
 } else {
     // 관리자 로그인 창

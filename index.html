@@ -4,35 +4,82 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Leo's Padlet</title>
-    <link rel="stylesheet" href="styles/style.css?v=11">
+    <link rel="stylesheet" href="styles/style.css?v=13">
 </head>
 <body>
 
     <!-- 상단 바 -->
     <header class="topbar">
         <div class="topbar__brand">
-            <span class="topbar__logo">🧱</span>
-            <span class="topbar__name">Leo's Padlet</span>
+            <a class="btn btn--ghost board-only" href="#" title="패들렛 목록으로">← 목록</a>
+            <a class="topbar__home" href="#" title="패들렛 목록으로">
+                <span class="topbar__logo">🧱</span>
+                <span class="topbar__name">Leo's Padlet</span>
+            </a>
         </div>
         <div class="topbar__actions">
             <span class="topbar__status" id="saveStatus">자동 저장됨</span>
-            <button class="btn btn--ghost" type="button" data-export="pdf">📄 PDF 받기</button>
-            <button class="btn btn--ghost" type="button" data-export="doc">📝 Word 받기</button>
-            <button class="btn btn--danger admin-only" type="button" data-reset-columns>↺ 빈 보드로 초기화</button>
-            <button class="btn btn--ghost admin-only" type="button" data-open-settings>🎨 디자인</button>
+            <button class="btn btn--ghost board-only" type="button" data-export="pdf">📄 PDF 받기</button>
+            <button class="btn btn--ghost board-only" type="button" data-export="doc">📝 Word 받기</button>
+            <button class="btn btn--danger admin-only board-only" type="button" data-reset-columns>↺ 빈 보드로 초기화</button>
+            <button class="btn btn--ghost admin-only board-only" type="button" data-open-settings>🎨 디자인</button>
             <button class="btn btn--primary" type="button" id="adminToggle">🔐 관리자 로그인</button>
         </div>
     </header>
 
+    <!-- 첫 화면: 패들렛 목록 + 새로 만들기 -->
+    <section class="home home-only" id="home">
+        <div class="home__intro">
+            <div>
+                <h1 class="home__title">내 패들렛</h1>
+                <p class="home__desc">패들렛을 눌러 들어가거나, 새 패들렛을 만들어 보세요.</p>
+            </div>
+            <button class="btn btn--primary home__create" type="button" data-create-padlet>+ 패들렛 만들기</button>
+        </div>
+        <div class="home__grid" id="padletList"></div>
+    </section>
+
     <!-- 보드 제목과 부제 (눌러서 바로 수정) -->
-    <section class="board-intro">
+    <section class="board-intro board-only">
         <h1 class="board-intro__title editable" contenteditable="true" data-edit="title" spellcheck="false"></h1>
         <p class="board-intro__desc editable" contenteditable="true" data-edit="subtitle" spellcheck="false"></p>
         <p class="board-intro__hint admin-only">제목, 부제, 컬럼 이름은 눌러서 바로 고칠 수 있어요. 컬럼은 ⠿를 끌거나 ◀ ▶로 순서를 바꿀 수 있어요. 컬럼 제목은 Enter로 줄바꿈할 수 있어요 (Ctrl+Enter로 저장).</p>
     </section>
 
     <!-- 보드: 컬럼은 JS(scripts/app.js)가 그립니다 -->
-    <main class="board" id="board"></main>
+    <main class="board board-only" id="board"></main>
+
+    <!-- 새 패들렛 만들기 창 -->
+    <dialog class="composer" id="createPadlet">
+        <form class="composer__form" id="createPadletForm" novalidate>
+            <header class="composer__header">
+                <h2 class="composer__title">➕ 새 패들렛 만들기</h2>
+                <button class="icon-btn" type="button" data-close="createPadlet" aria-label="닫기">✕</button>
+            </header>
+
+            <label class="field">
+                <span class="field__label">패들렛 제목</span>
+                <input class="field__input" type="text" name="title" placeholder="예: 3기 수강생 과제 보드" required>
+            </label>
+
+            <label class="field">
+                <span class="field__label">부제 (선택)</span>
+                <input class="field__input" type="text" name="subtitle" placeholder="예: 2026 겨울 특강 · 과제 공유">
+            </label>
+
+            <section class="setting">
+                <h3 class="setting__title">배경</h3>
+                <div class="swatches" id="createBgPresets"></div>
+            </section>
+
+            <p class="composer__error" id="createPadletError" hidden></p>
+
+            <footer class="composer__footer">
+                <button class="btn btn--ghost" type="button" data-close="createPadlet">취소</button>
+                <button class="btn btn--primary" type="submit" id="createPadletSubmit">만들기</button>
+            </footer>
+        </form>
+    </dialog>
 
     <!-- 항목 작성 창 -->
     <dialog class="composer" id="composer">
@@ -171,6 +218,6 @@
     <!-- Supabase 라이브러리 (서버 저장) -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.min.js"></script>
     <script src="scripts/config.js"></script>
-    <script src="scripts/app.js?v=13"></script>
+    <script src="scripts/app.js?v=15"></script>
 </body>
 </html>
